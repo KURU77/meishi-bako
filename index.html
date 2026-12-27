@@ -1,0 +1,898 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- 外部への通信を止める（写真は blob:/data: のみ） -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'self'; base-uri 'none'">
+<title>名刺箱</title>
+<meta name="description" content="もらった名刺の写真・所属先・連絡先・メモを、パスワードで暗号化して端末に保存するアプリ。">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#eef1ef" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131817" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="名刺箱">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<style>
+  :root {
+    --bg: #eef1ef; --card: #ffffff; --subtle: #e2e8e5; --fg: #17211e; --muted: #586661;
+    --border: #d5ddd9; --border-strong: #b4c0bb; --accent: #17594a; --accent-soft: #d9ebe5; --accent-fg: #ffffff;
+    --danger: #b3261e; --paper: #fdfcf8; --paper-fg: #23292a;
+    --shadow: 0 1px 2px rgba(20,40,34,.07), 0 6px 14px -10px rgba(20,40,34,.28);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #131817; --card: #1c2321; --subtle: #28312e; --fg: #eaf0ed; --muted: #a0afa9;
+      --border: #2f3a36; --border-strong: #46544f; --accent: #7fd0b7; --accent-soft: #21403a; --accent-fg: #0c231c;
+      --danger: #f2867e; --paper: #e9e7e0; --paper-fg: #23292a;
+      --shadow: 0 1px 2px rgba(0,0,0,.35);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg); font-size: 15px; line-height: 1.55;
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", Meiryo, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body.covered #app, body.covered #modal, body.covered #viewer { visibility: hidden; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 0; background: none; padding: 0; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  a { color: var(--accent); }
+  .hidden { display: none !important; }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 11px 18px; border-radius: 8px; font-weight: 700; background: var(--accent); color: var(--accent-fg); }
+  .btn.sub { background: var(--subtle); color: var(--fg); }
+  .btn.ghost { background: transparent; color: var(--accent); padding: 8px 10px; }
+  .btn.danger { background: transparent; color: var(--danger); padding: 11px 8px; }
+  .btn.sm { padding: 8px 12px; font-size: 13px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+
+  /* ロック画面 */
+  #lock { min-height: 100vh; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 24px 16px calc(24px + env(safe-area-inset-bottom)); }
+  .lock-box { width: 100%; max-width: 340px; text-align: center; }
+  .lock-box img { width: 72px; height: 72px; border-radius: 16px; }
+  .lock-box h1 { font-size: 24px; margin: 8px 0 4px; letter-spacing: .08em; }
+  .lock-box p { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+  .lock-box input { width: 100%; font-size: 17px; padding: 12px 14px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--card); margin-bottom: 10px; }
+  .lock-box .btn { width: 100%; }
+  .err { color: var(--danger); font-size: 13px; min-height: 20px; margin-bottom: 8px; }
+  .lock-foot { margin-top: 22px; font-size: 13px; }
+  .lock-foot button { color: var(--muted); text-decoration: underline; padding: 8px; }
+  .note { font-size: 12px; color: var(--muted); text-align: left; background: var(--subtle); border-radius: 8px; padding: 10px 12px; margin-top: 16px; }
+
+  /* 枠 */
+  header.top {
+    position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--border);
+    padding: calc(8px + env(safe-area-inset-top)) 12px 8px 16px; display: flex; align-items: center; gap: 2px;
+  }
+  header.top h1 { font-size: 19px; margin: 0; flex: 1; letter-spacing: .06em; }
+  header.top h1 small { font-size: 13px; font-weight: 500; color: var(--muted); letter-spacing: 0; margin-left: 8px; }
+  .icon-btn { width: 44px; height: 44px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); flex: none; }
+  .icon-btn:hover { background: var(--subtle); }
+  main { max-width: 980px; margin: 0 auto; padding: 14px 16px calc(100px + env(safe-area-inset-bottom)); }
+  main.narrow { max-width: 620px; }
+  .fab { position: fixed; right: 16px; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 6; box-shadow: 0 8px 18px -8px rgba(0,0,0,.5); padding: 14px 20px; }
+
+  .tools { display: flex; gap: 8px; margin-bottom: 10px; }
+  .tools input, .tools select { min-width: 0; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--card); font-size: 16px; }
+  .tools input { flex: 1; }
+  .tools select { font-size: 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chips button { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--card); font-size: 13px; }
+  .chips button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 700; }
+
+  /* 一覧 */
+  .ghead { font-size: 13px; font-weight: 700; color: var(--muted); margin: 18px 2px 8px; overflow-wrap: anywhere; }
+  .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 10px; }
+  .item { display: flex; gap: 12px; align-items: center; text-align: left; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px; min-width: 0; }
+  .item:hover { border-color: var(--border-strong); }
+  .item .body { flex: 1; min-width: 0; }
+  .item .body > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .n { font-weight: 700; font-size: 16px; }
+  .item .s { font-size: 13px; }
+  .item .m { font-size: 12px; color: var(--muted); }
+  /* 名刺の比率（91×55mm） */
+  .meishi { flex: none; width: 118px; aspect-ratio: 91 / 55; border-radius: 3px; background: var(--paper); color: var(--paper-fg); box-shadow: var(--shadow); overflow: hidden; display: block; }
+  .meishi img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .meishi.typo { padding: 7px 8px; display: flex; flex-direction: column; justify-content: space-between; line-height: 1.25; }
+  .meishi.typo i { font-style: normal; font-size: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meishi.typo b { font-size: 13px; text-align: center; letter-spacing: .1em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .empty { text-align: center; color: var(--muted); padding: 50px 16px; }
+  .empty b { display: block; color: var(--fg); font-size: 17px; margin-bottom: 4px; }
+
+  /* 詳細 */
+  .bar { display: flex; justify-content: space-between; margin: -4px -8px 10px; }
+  .photos { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .photos button { background: var(--paper); border-radius: 4px; box-shadow: var(--shadow); overflow: hidden; min-height: 120px; }
+  .photos img { width: 100%; max-height: 60vh; object-fit: contain; display: block; }
+  .who h2 { font-size: 25px; line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
+  .who p { margin: 2px 0 0; overflow-wrap: anywhere; }
+  .who .kana { color: var(--muted); font-size: 13px; margin: 0; }
+  dl { margin: 18px 0; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 2px 14px; }
+  dl div { display: grid; grid-template-columns: 7.5em 1fr; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border); }
+  dl div:first-child { border-top: 0; }
+  dt { font-size: 13px; color: var(--muted); }
+  dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .fine { font-size: 12px; color: var(--muted); }
+
+  /* 設定 */
+  .group { background: var(--card); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 16px; overflow: hidden; }
+  .group h2 { font-size: 13px; color: var(--muted); margin: 0; padding: 12px 14px 2px; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-top: 1px solid var(--border); width: 100%; text-align: left; }
+  .group h2 + .row { border-top: 0; }
+  .row .l { flex: 1; min-width: 0; }
+  .row small { display: block; color: var(--muted); font-size: 12px; }
+  .row select { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--card); max-width: 55%; }
+  .row.dz { color: var(--danger); font-weight: 600; }
+
+  /* 編集シート */
+  #modal { position: fixed; inset: 0; z-index: 20; background: rgba(8,16,13,.5); display: flex; align-items: flex-end; justify-content: center; }
+  .sheet { background: var(--bg); width: 100%; max-width: 600px; max-height: 94vh; max-height: 94dvh; overflow: auto; border-radius: 14px 14px 0 0; padding: 0 16px; overscroll-behavior: contain; }
+  @media (min-width: 640px) { #modal { align-items: center; } .sheet { border-radius: 14px; } }
+  .sheet-head { position: sticky; top: 0; z-index: 2; background: var(--bg); display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .sheet-head h2 { font-size: 17px; margin: 0; }
+  .sheet-foot { position: sticky; bottom: 0; z-index: 2; background: var(--bg); border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); margin-top: 18px; }
+  .sheet h3 { font-size: 15px; margin: 24px 0 8px; }
+  label.f { display: block; margin: 12px 0; }
+  label.f > span { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  .sheet input, .sheet textarea, .sheet select { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--card); font-size: 16px; min-width: 0; }
+  textarea { min-height: 96px; resize: vertical; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+  .line { display: grid; grid-template-columns: 8em 1fr 40px; gap: 6px; margin-bottom: 8px; }
+  .line .icon-btn { width: 40px; }
+  .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+  .shot .pick { width: 100%; aspect-ratio: 91 / 55; border-radius: 4px; display: grid; place-items: center; overflow: hidden; color: var(--accent); font-weight: 700; font-size: 14px; border: 1.5px dashed var(--border-strong); background: var(--card); }
+  .shot .pick.has { border: 0; background: var(--paper); box-shadow: var(--shadow); }
+  .shot .pick img { width: 100%; height: 100%; object-fit: contain; }
+  .shot .ops { display: flex; justify-content: center; gap: 4px; min-height: 36px; }
+  .shot .ops button { font-size: 13px; padding: 8px 10px; color: var(--muted); }
+
+  #viewer { position: fixed; inset: 0; z-index: 25; background: rgba(0,0,0,.92); display: grid; place-items: center; padding: 12px; width: 100%; }
+  #viewer img { max-width: 100%; max-height: calc(100dvh - 24px); object-fit: contain; }
+  #toast { position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 30; background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 8px; font-size: 14px; font-weight: 600; width: max-content; max-width: calc(100vw - 32px); opacity: 0; pointer-events: none; transition: opacity .2s; }
+  #toast.show { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+</style>
+</head>
+<body>
+<div id="lock" class="hidden"></div>
+<div id="app" class="hidden"></div>
+<div id="modal" class="hidden"></div>
+<button id="viewer" class="hidden" aria-label="写真を閉じる"></button>
+<div id="toast" role="status" aria-live="polite"></div>
+<input type="file" id="photoFile" accept="image/*" class="hidden">
+<input type="file" id="importFile" class="hidden">
+
+<script>
+(() => {
+'use strict';
+
+/* =========================================================
+   暗号化
+   ・名刺1件、写真1枚ごとに AES-256-GCM で暗号化して IndexedDB に置く
+   ・その鍵（データ鍵）は乱数で作り、ID＋パスワードから導いた鍵で包んで保存する
+     → パスワードを変えても、包み直すだけで済む
+   ・データ鍵はメモリ上にだけ、取り出せない形で持つ
+   ========================================================= */
+const APP = 'meishi-bako', ITER = 600000, MAX_ITER = 5000000, MIN_PASS = 8;
+const LS_FAIL = APP + ':fails';
+const te = new TextEncoder(), td = new TextDecoder();
+const rand = n => crypto.getRandomValues(new Uint8Array(n));
+const uid = () => [...rand(12)].map(b => b.toString(16).padStart(2, '0')).join('');
+
+function b64e(buf) {
+  const u = new Uint8Array(buf); let s = '';
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+const b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+
+async function passKey(user, pass, salt, iter) {
+  if (!(iter > 0 && iter <= MAX_ITER)) throw new Error('鍵の設定が正しくありません');
+  const base = await crypto.subtle.importKey('raw', te.encode(user.normalize('NFC') + '\0' + pass.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+// aad に置き場所と ID を入れ、暗号文のすり替えを検出できるようにする
+async function seal(key, bytes, aad) {
+  const iv = rand(12);
+  return { iv, ct: await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode(aad) }, key, bytes) };
+}
+const unseal = (key, box, aad) => crypto.subtle.decrypt({ name: 'AES-GCM', iv: box.iv, additionalData: te.encode(aad) }, key, box.ct);
+const sealJSON = (key, obj, aad) => seal(key, te.encode(JSON.stringify(obj)), aad);
+const unsealJSON = async (key, box, aad) => JSON.parse(td.decode(await unseal(key, box, aad)));
+const importDataKey = raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+
+async function wrapVault(raw, user, pass) {
+  const salt = rand(16), k = await passKey(user, pass, salt, ITER);
+  const box = await seal(k, raw, 'vault');
+  return { v: 1, user, iter: ITER, salt, iv: box.iv, ct: box.ct };
+}
+const openVault = async (v, user, pass) => unseal(await passKey(user, pass, v.salt, v.iter), v, 'vault');
+
+/* ---------- IndexedDB ---------- */
+let db;
+function openDB() {
+  return new Promise((ok, ng) => {
+    const r = indexedDB.open(APP, 1);
+    r.onupgradeneeded = () => {
+      r.result.createObjectStore('meta');                      // vault（包んだ鍵）・draft（書きかけ）
+      r.result.createObjectStore('cards', { keyPath: 'id' });
+      r.result.createObjectStore('images', { keyPath: 'id' });
+    };
+    r.onsuccess = () => { r.result.onversionchange = () => r.result.close(); ok(r.result); };
+    r.onerror = () => ng(r.error);
+  });
+}
+// fn の中で同期的に要求を並べる。全部終わったら（＝保存が確定したら）返る
+function tx(stores, mode, fn) {
+  return new Promise((ok, ng) => {
+    const t = db.transaction(stores, mode);
+    const req = fn(...[].concat(stores).map(s => t.objectStore(s)));
+    t.oncomplete = () => ok(req && req.result);
+    t.onabort = t.onerror = () => ng(t.error || new Error('保存に失敗しました'));
+  });
+}
+const getVault = () => tx('meta', 'readonly', s => s.get('vault'));
+const wipeDB = () => tx(['meta', 'cards', 'images'], 'readwrite', (a, b, c) => { a.clear(); b.clear(); c.clear(); });
+
+/* ---------- 状態（ロック中はすべて空） ---------- */
+let DK = null, userId = '', CARDS = [], broken = 0, form = null;
+const UI = { view: 'list', id: null, q: '', sort: 'date', tag: '' };
+let urls = [];
+const freeUrls = () => { urls.forEach(u => URL.revokeObjectURL(u)); urls = []; };
+const blobUrl = bytes => { const u = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' })); urls.push(u); return u; };
+
+// 端末の設定（秘密ではないもの）
+const LS_LOCK = APP + ':autolock';
+const autoLock = () => { const v = localStorage.getItem(LS_LOCK); return v === null ? 5 : +v; };
+
+/* =========================================================
+   データの形
+   ========================================================= */
+const KINDS = ['携帯', '電話', 'FAX', 'メール', 'Web', 'SNS', 'その他'];
+const EXTRAS = ['誕生日', '出身地', '趣味', '家族', '経歴', '見た目の特徴', '紹介者'];
+const str = v => typeof v === 'string' ? v : '';
+const isThumb = v => /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(str(v));
+
+function normalize(c) {
+  const side = p => p && str(p.id) && isThumb(p.thumb) ? { id: p.id, thumb: p.thumb } : null;
+  const pairs = a => (Array.isArray(a) ? a : []).filter(x => x && str(x.v)).map(x => ({ k: str(x.k), v: x.v }));
+  const o = { id: c.id, front: side(c.front), back: side(c.back), contacts: pairs(c.contacts), extra: pairs(c.extra) };
+  for (const k of ['name', 'kana', 'company', 'dept', 'title', 'address', 'date', 'place', 'memo']) o[k] = str(c[k]);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(o.date)) o.date = '';
+  o.tags = (Array.isArray(c.tags) ? c.tags : []).filter(str);
+  o.createdAt = +c.createdAt || 0; o.updatedAt = +c.updatedAt || 0;
+  return o;
+}
+async function loadCards(key) {
+  const rows = await tx('cards', 'readonly', s => s.getAll());
+  let bad = 0;
+  const list = await Promise.all(rows.map(async r => {
+    try { return normalize({ ...await unsealJSON(key, r, 'cards:' + r.id), id: r.id }); } catch { bad++; return null; }
+  }));
+  return { list: list.filter(Boolean), bad };
+}
+async function loadImage(key, id) {
+  const r = await tx('images', 'readonly', s => s.get(id));
+  if (!r) throw new Error('写真が見つかりません');
+  return new Uint8Array(await unseal(key, r, 'images:' + id));
+}
+const cardById = id => CARDS.find(c => c.id === id);
+
+/* =========================================================
+   小物
+   ========================================================= */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+const fmtDate = s => { const [y, m, d] = s.split('-'); return +y + '年' + +m + '月' + +d + '日'; };
+// 全角/半角・大文字/小文字・カタカナ/ひらがなを区別しない
+const fold = s => String(s).normalize('NFKC').toLowerCase().replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
+let toastT;
+function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 3000); }
+function download(name, parts, type) {
+  const a = document.createElement('a'), u = URL.createObjectURL(new Blob(parts, { type }));
+  a.href = u; a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 60000);
+}
+const fail = e => { console.error(e); toast(e && e.name === 'QuotaExceededError' ? '端末の空き容量が足りず、保存できませんでした' : 'うまくいきませんでした: ' + (e && e.message || e)); };
+
+const svg = (p, s = 22) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const ICON = {
+  lock: svg('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+  gear: svg('<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'),
+  x: svg('<path d="M6 6l12 12M18 6L6 18"/>', 18),
+  back: svg('<path d="M15 18l-6-6 6-6"/>', 18)
+};
+
+/* =========================================================
+   ロック画面
+   ========================================================= */
+function showLock(mode) {
+  DK = null; CARDS = []; form = null; userId = ''; UI.view = 'list'; UI.id = null; UI.q = ''; UI.tag = '';
+  freeUrls(); hideModal(); closeViewer();
+  $('app').classList.add('hidden'); $('app').innerHTML = '';
+  document.body.classList.remove('covered');
+  const L = $('lock'); L.classList.remove('hidden');
+  const idField = v => `<input type="text" id="lu" name="username" placeholder="ユーザーID" aria-label="ユーザーID" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required value="${esc(v)}">`;
+  const head = '<img src="icons/icon-192.png" alt=""><h1>名刺箱</h1>';
+  if (mode === 'setup') {
+    L.innerHTML = `<form class="lock-box" id="setupForm" method="post">${head}
+      <p>この箱を開けるためのユーザーIDとパスワードを決めてください。</p>${idField('')}
+      <input type="password" id="lp" name="password" placeholder="パスワード（${MIN_PASS}文字以上）" aria-label="パスワード" autocomplete="new-password" minlength="${MIN_PASS}" required>
+      <input type="password" id="lp2" name="password-confirm" placeholder="パスワード（もう一度）" aria-label="パスワード（もう一度）" autocomplete="new-password" required>
+      <div class="err" id="lerr" role="alert"></div><button class="btn" id="lbtn">はじめる</button>
+      <div class="note"><b>パスワードを忘れると、名刺は二度と取り出せません。</b>「パスワードを保存」を選んでおくと、次から自動入力で開けます。名刺は暗号化して、この端末の中だけに保存します。</div></form>`;
+  } else {
+    L.innerHTML = `<form class="lock-box" id="unlockForm" method="post">${head}
+      <p>ユーザーIDとパスワードを入力してください</p>${idField(mode.user)}
+      <input type="password" id="lp" name="password" placeholder="パスワード" aria-label="パスワード" autocomplete="current-password" required>
+      <div class="err" id="lerr" role="alert"></div><button class="btn" id="lbtn">開ける</button>
+      <div class="lock-foot"><button type="button" data-act="forgot">パスワードを忘れた</button></div></form>`;
+    tickWait();
+  }
+  setTimeout(() => { const e = $('lu') && $('lu').value ? $('lp') : $('lu'); if (e && !e.disabled) e.focus(); }, 50);
+}
+async function relock() { const v = await getVault(); showLock(v || 'setup'); }
+
+const fails = () => { try { return JSON.parse(localStorage.getItem(LS_FAIL)) || { n: 0, until: 0 }; } catch { return { n: 0, until: 0 }; } };
+let waitT;
+function tickWait() {
+  clearTimeout(waitT);
+  const b = $('lbtn'), p = $('lp'); if (!b || !$('unlockForm')) return;
+  const f = fails(), rest = Math.ceil((f.until - Date.now()) / 1000);
+  if (rest > 0) {
+    b.disabled = p.disabled = true;
+    $('lerr').textContent = `${f.n}回まちがえたため、あと${rest >= 60 ? Math.ceil(rest / 60) + '分' : rest + '秒'}待ってください`;
+    waitT = setTimeout(tickWait, 1000);
+  } else if (p.disabled) { b.disabled = p.disabled = false; $('lerr').textContent = ''; p.focus(); }
+}
+
+async function doSetup() {
+  const u = $('lu').value.trim(), a = $('lp').value, err = $('lerr');
+  if (!u) { err.textContent = 'ユーザーIDを入れてください'; return; }
+  if (a.length < MIN_PASS) { err.textContent = `パスワードは${MIN_PASS}文字以上にしてください`; return; }
+  if (a !== $('lp2').value) { err.textContent = '2回のパスワードが一致しません'; return; }
+  $('lbtn').disabled = true; err.textContent = '準備しています…';
+  try {
+    const raw = rand(32), v = await wrapVault(raw, u, a);
+    // 別のタブで先に設定されていたら、上書きせずに失敗させる
+    await tx('meta', 'readwrite', s => s.add(v, 'vault'));
+    DK = await importDataKey(raw); raw.fill(0); userId = u;
+    localStorage.removeItem(LS_FAIL);
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    enterApp();
+  } catch (e) { fail(e); relock(); }
+}
+
+async function doUnlock() {
+  const u = $('lu').value.trim(), p = $('lp').value, err = $('lerr'), btn = $('lbtn');
+  if (fails().until > Date.now()) return tickWait();
+  btn.disabled = true; err.textContent = '確認しています…';
+  const v = await getVault(); if (!v) return showLock('setup');
+  let raw;
+  try { raw = await openVault(v, u, p); }
+  catch {
+    const f = fails(); f.n++;
+    if (f.n >= 5) f.until = Date.now() + Math.min(3600, 30 * 2 ** (f.n - 5)) * 1000;
+    localStorage.setItem(LS_FAIL, JSON.stringify(f));
+    btn.disabled = false; $('lp').value = '';
+    err.textContent = 'ユーザーIDかパスワードがちがいます';
+    tickWait(); if (!$('lp').disabled) $('lp').focus();
+    return;
+  }
+  localStorage.removeItem(LS_FAIL);
+  const key = await importDataKey(raw);
+  const { list, bad } = await loadCards(key);
+  DK = key; userId = v.user; CARDS = list; broken = bad;
+  enterApp();
+  restoreDraft().catch(fail);
+}
+
+async function forgot() {
+  if (!confirm('パスワードなしで名刺を取り出す方法はありません。\n\nこの端末の名刺をすべて消して、はじめからやり直しますか？')) return;
+  if (!confirm('本当に消しますか？ この操作は取り消せません。')) return;
+  await wipeDB(); localStorage.removeItem(LS_FAIL); tellTabs('reset'); showLock('setup');
+}
+
+/* ---------- 自動ロック ---------- */
+let lastActive = Date.now(), hiddenAt = 0, picking = false;
+function lockNow() { if (!DK) return; saveDraft(); DK = null; relock().catch(fail); $('app').classList.add('hidden'); hideModal(); closeViewer(); }
+for (const ev of ['pointerdown', 'keydown', 'scroll']) addEventListener(ev, () => { lastActive = Date.now(); }, { passive: true, capture: true });
+setInterval(() => { const m = autoLock(); if (DK && m > 0 && Date.now() - lastActive > m * 60000) lockNow(); }, 5000);
+document.addEventListener('visibilitychange', () => {
+  if (!DK) return;
+  const m = autoLock();
+  if (document.hidden) {
+    hiddenAt = Date.now();
+    document.body.classList.add('covered');          // アプリ切替画面に中身を映さない
+    if (m === 0 && !picking) lockNow(); else saveDraft();   // カメラ起動中はロックしない
+  } else {
+    // 「離れたらすぐ」でも、撮影から3分以内に戻ったときは続けられる
+    if (Date.now() - (m === 0 ? hiddenAt : Math.min(hiddenAt, lastActive)) > (m || 3) * 60000) return lockNow();
+    lastActive = Date.now();
+    document.body.classList.remove('covered');
+  }
+});
+
+/* ---------- 複数タブ ---------- */
+const chan = 'BroadcastChannel' in window ? new BroadcastChannel(APP) : null;
+const tellTabs = m => chan && chan.postMessage(m);
+if (chan) chan.onmessage = async e => {
+  if (e.data === 'reset') return relock();
+  if (!DK) return;
+  const key = DK, r = await loadCards(key);
+  if (DK !== key) return;
+  CARDS = r.list; broken = r.bad; if (!form) render();
+};
+
+/* =========================================================
+   画面
+   ========================================================= */
+function enterApp() {
+  $('lock').classList.add('hidden'); $('lock').innerHTML = '';
+  $('app').classList.remove('hidden');
+  lastActive = Date.now(); UI.view = 'list'; render();
+}
+function go(view, id) { UI.view = view; UI.id = id || null; render(); scrollTo(0, 0); }
+
+function render() {
+  if (!DK) return;
+  freeUrls();
+  if (UI.view === 'card' && !cardById(UI.id)) UI.view = 'list';
+  const list = UI.view === 'list';
+  $('app').innerHTML = `<header class="top"><h1>名刺箱${list ? `<small>${CARDS.length}枚</small>` : ''}</h1>
+      <button class="icon-btn" data-act="settings" aria-label="設定" title="設定">${ICON.gear}</button>
+      <button class="icon-btn" data-act="lock" aria-label="ロックする" title="ロックする">${ICON.lock}</button></header>
+    <main class="${list ? '' : 'narrow'}">${list ? viewList() : UI.view === 'card' ? viewCard() : viewSettings()}</main>
+    ${list ? '<button class="btn fab" data-act="new">名刺を追加</button>' : ''}`;
+  if (list) renderList();
+  if (UI.view === 'card') loadPhotos();
+}
+
+function viewList() {
+  const warn = broken ? `<p class="err">${broken}件の名刺を読み取れませんでした（データが壊れている可能性があります）。</p>` : '';
+  if (!CARDS.length) return warn + '<div class="empty"><b>まだ名刺がありません</b>「名刺を追加」から、写真を撮って名前や会社名を残せます。</div>';
+  const tags = allTags(); if (!tags.includes(UI.tag)) UI.tag = '';
+  return `${warn}<div class="tools"><input type="search" id="q" placeholder="名刺を検索" aria-label="検索" value="${esc(UI.q)}" autocomplete="off">
+      <select id="sort" aria-label="並び順">${[['date', 'もらった日順'], ['name', '名前順'], ['company', '会社順']].map(([v, l]) => `<option value="${v}"${UI.sort === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+    ${tags.length ? `<div class="chips">${tags.map(t => `<button data-act="tag" data-v="${esc(t)}" aria-pressed="${UI.tag === t}">${esc(t)}</button>`).join('')}</div>` : ''}
+    <div id="list"></div>`;
+}
+function allTags() {
+  const n = new Map(); CARDS.forEach(c => c.tags.forEach(t => n.set(t, (n.get(t) || 0) + 1)));
+  return [...n].sort((a, b) => b[1] - a[1]).map(x => x[0]);
+}
+function matches(c, words) {
+  if (UI.tag && !c.tags.includes(UI.tag)) return false;
+  if (!words.length) return true;
+  const vals = [c.name, c.name.replace(/\s/g, ''), c.kana, c.kana.replace(/\s/g, ''), c.company, c.dept, c.title, c.address, c.place, c.memo, c.date, ...c.tags, ...c.contacts.flatMap(x => [x.v, x.v.replace(/[^\d]/g, '')]), ...c.extra.flatMap(x => [x.k, x.v])];
+  const hay = fold(vals.join('\n'));
+  return words.every(w => hay.includes(w));
+}
+const ROWS = [['あ', 'お'], ['か', 'ご'], ['さ', 'ぞ'], ['た', 'ど'], ['な', 'の'], ['は', 'ぽ'], ['ま', 'も'], ['ゃ', 'よ'], ['ら', 'ろ'], ['ゎ', 'ん']];
+const ROW_NAMES = 'あかさたなはまやらわ';
+function kanaRow(c) {
+  const h = fold(c.kana || c.name).trim()[0] || '';
+  const i = h === 'ぁ' ? 0 : ROWS.findIndex(([a, b]) => h >= a && h <= b);
+  return i >= 0 ? ROW_NAMES[i] + '行' : /[a-z]/.test(h) ? 'A–Z' : 'ふりがななし・その他';
+}
+function renderList() {
+  const el = $('list'); if (!el) return;
+  const words = fold(UI.q).split(/\s+/).filter(Boolean);
+  const cmp = (a, b) => a.localeCompare(b, 'ja');
+  const byName = (a, b) => cmp(fold(a.kana || a.name), fold(b.kana || b.name));
+  const mode = {
+    date: { sort: (a, b) => cmp(b.date, a.date) || b.createdAt - a.createdAt, head: c => c.date ? c.date.slice(0, 4) + '年' + +c.date.slice(5, 7) + '月' : '日付なし' },
+    name: { sort: byName, head: kanaRow },
+    company: { sort: (a, b) => !a.company - !b.company || cmp(a.company, b.company) || byName(a, b), head: c => c.company || '所属先なし' }
+  }[UI.sort];
+  const groups = new Map();
+  CARDS.filter(c => matches(c, words)).sort(mode.sort).forEach(c => { const h = mode.head(c); groups.has(h) ? groups.get(h).push(c) : groups.set(h, [c]); });
+  el.innerHTML = groups.size ? [...groups].map(([h, cs]) => `<h2 class="ghead">${esc(h)}</h2><div class="list">${cs.map(item).join('')}</div>`).join('')
+    : '<div class="empty"><b>見つかりません</b>検索の言葉か絞り込みを変えてみてください。</div>';
+}
+const nameOf = c => c.name || c.company || '（名前なし）';
+function item(c) {
+  const p = c.front || c.back;
+  return `<button class="item" data-act="open" data-id="${esc(c.id)}">
+    ${p ? `<span class="meishi"><img src="${p.thumb}" alt="" loading="lazy"></span>` : `<span class="meishi typo" aria-hidden="true"><i>${esc(c.company)}</i><b>${esc(nameOf(c))}</b><i>${esc(c.title)}</i></span>`}
+    <span class="body"><span class="n">${esc(nameOf(c))}</span><span class="s">${esc(c.name ? c.company : '')}</span><span class="m">${esc([c.dept, c.title].filter(Boolean).join(' '))}</span></span></button>`;
+}
+
+/* ---------- 詳細 ---------- */
+function contactHTML(x) {
+  const v = x.v.trim();
+  if (['携帯', '電話'].includes(x.k)) return `<a href="tel:${esc(v.normalize('NFKC').replace(/[^\d+#*]/g, ''))}">${esc(v)}</a>`;
+  if (x.k === 'メール') return `<a href="mailto:${esc(encodeURIComponent(v).replace(/%40/g, '@'))}">${esc(v)}</a>`;
+  // http(s) 以外のリンク（javascript: など）は作らない
+  const url = /^https?:\/\//i.test(v) ? v : x.k === 'Web' && /^[\w-]+(\.[\w-]+)+([/?#]|$)/.test(v) ? 'https://' + v : '';
+  return url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(v)}</a>` : esc(v);
+}
+function viewCard() {
+  const c = cardById(UI.id), rows = (a) => { const r = a.filter(x => x[1]); return r.length ? '<dl>' + r.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join('') + '</dl>' : ''; };
+  const photo = (s, l) => c[s] ? `<button data-act="view" data-side="${s}" aria-label="${l}の写真を大きく見る"><img id="ph-${s}" src="${c[s].thumb}" alt="名刺の${l}"></button>` : '';
+  return `<div class="bar"><button class="btn ghost" data-act="list">${ICON.back}一覧</button><button class="btn ghost" data-act="edit">編集</button></div>
+    ${c.front || c.back ? `<div class="photos">${photo('front', '表')}${photo('back', '裏')}</div>` : ''}
+    <div class="who">${c.kana ? `<p class="kana">${esc(c.kana)}</p>` : ''}<h2>${esc(nameOf(c))}</h2>
+      ${c.name && c.company ? `<p><b>${esc(c.company)}</b></p>` : ''}${c.dept || c.title ? `<p>${esc([c.dept, c.title].filter(Boolean).join(' '))}</p>` : ''}</div>
+    ${rows([...c.contacts.map(x => [x.k, contactHTML(x)]), ['住所', esc(c.address)]])}
+    ${rows([['もらった日', c.date && fmtDate(c.date)], ['場所・きっかけ', esc(c.place)], ['タグ', esc(c.tags.join('、'))], ['メモ', esc(c.memo)]])}
+    ${rows(c.extra.map(x => [x.k || 'その他', esc(x.v)]))}
+    <button class="btn sub" data-act="vcard">連絡先ファイル（.vcf）を書き出す</button>
+    <p class="fine">スマホの連絡先に登録するためのファイルです。暗号化されません。写真・メモ・個人情報の欄は含みません。</p>`;
+}
+async function loadPhotos() {
+  const c = cardById(UI.id), key = DK;
+  for (const s of ['front', 'back']) if (c[s]) {
+    try {
+      const b = await loadImage(key, c[s].id), im = $('ph-' + s);
+      if (DK === key && UI.view === 'card' && UI.id === c.id && im) im.src = blobUrl(b);
+    } catch (e) { fail(e); }
+  }
+}
+function closeViewer() { $('viewer').classList.add('hidden'); $('viewer').innerHTML = ''; }
+
+function vcard(c) {
+  const e = s => s.replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/([,;])/g, '\\$1');
+  const [fam, ...giv] = c.name.trim().split(/\s+/), [kf, ...kg] = c.kana.trim().split(/\s+/);
+  const L = ['BEGIN:VCARD', 'VERSION:3.0', `N:${e(fam)};${e(giv.join(' '))};;;`, 'FN:' + e(nameOf(c))];
+  if (c.kana) L.push('X-PHONETIC-LAST-NAME:' + e(kf), 'X-PHONETIC-FIRST-NAME:' + e(kg.join(' ')));
+  if (c.company || c.dept) L.push(`ORG:${e(c.company)};${e(c.dept)}`);
+  if (c.title) L.push('TITLE:' + e(c.title));
+  const T = { '携帯': 'TEL;TYPE=CELL:', '電話': 'TEL;TYPE=WORK,VOICE:', 'FAX': 'TEL;TYPE=WORK,FAX:', 'メール': 'EMAIL;TYPE=WORK:', 'Web': 'URL:' };
+  c.contacts.forEach(x => T[x.k] && L.push(T[x.k] + e(x.v)));
+  if (c.address) L.push(`ADR;TYPE=WORK:;;${e(c.address)};;;;`);
+  return L.concat('END:VCARD', '').join('\r\n');
+}
+
+/* ---------- 設定 ---------- */
+function viewSettings() {
+  const o = [[0, 'アプリを離れたらすぐ'], [1, '1分'], [5, '5分'], [15, '15分'], [60, '1時間']], m = autoLock();
+  return `<div class="bar"><button class="btn ghost" data-act="list">${ICON.back}一覧</button></div>
+    <div class="group"><h2>ロック</h2>
+      <div class="row"><label class="l" for="autoLock">自動でロックするまで</label><select id="autoLock">${o.map(([v, l]) => `<option value="${v}"${v === m ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+      <button class="row" data-act="pass"><span class="l">ユーザーID・パスワードを変更<small>いまのユーザーID: ${esc(userId)}</small></span></button></div>
+    <div class="group"><h2>バックアップ</h2>
+      <button class="row" data-act="export"><span class="l">バックアップを書き出す<small>写真も含めて、暗号化したまま1つのファイルにします。開くには、いまのユーザーIDとパスワードが必要です</small></span></button>
+      <button class="row" data-act="import"><span class="l">バックアップを読み込む<small>いまの名刺に足します。同じ名刺は、新しく編集したほうを残します</small></span></button></div>
+    <div class="group"><h2>データ</h2><button class="row dz" data-act="wipe">すべての名刺を消去</button></div>
+    <p class="fine">名刺はこの端末のブラウザの中にだけあり、ほかの端末とは同期しません。ブラウザのサイトデータを消すと名刺も消えるので、ときどきバックアップを書き出してください。</p>`;
+}
+
+/* =========================================================
+   編集シート
+   ========================================================= */
+function openModal(h) { $('modal').innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${h}</div>`; $('modal').classList.remove('hidden'); document.body.style.overflow = 'hidden'; }
+function hideModal() { $('modal').classList.add('hidden'); $('modal').innerHTML = ''; document.body.style.overflow = ''; }
+function closeModal(force) {
+  if (!force && form && form.busy) return;
+  if (!force && form && form.dirty && !confirm('入力した内容を保存せずに閉じますか？')) return;
+  if (form && form.type === 'card') clearDraft();
+  form = null; hideModal();
+}
+const sheetHead = t => `<div class="sheet-head"><h2>${t}</h2><button type="button" class="btn ghost" data-act="close">閉じる</button></div>`;
+
+const field = (id, label, v, attr = '') => `<label class="f"><span>${label}</span><input type="text" id="${id}" value="${esc(v)}" autocomplete="off" ${attr}></label>`;
+const contactLine = (k, v) => `<div class="line" data-line="contact"><select aria-label="連絡先の種類">${KINDS.map(x => `<option${x === k ? ' selected' : ''}>${x}</option>`).join('')}</select><input type="text" value="${esc(v)}" aria-label="連絡先" autocomplete="off" autocapitalize="off" inputmode="${inputMode(k)}"><button type="button" class="icon-btn" data-act="del-line" aria-label="この行を消す">${ICON.x}</button></div>`;
+const extraLine = (k, v) => `<div class="line" data-line="extra"><input type="text" value="${esc(k)}" placeholder="項目名" aria-label="項目名" autocomplete="off"><input type="text" value="${esc(v)}" placeholder="内容" aria-label="内容" autocomplete="off"><button type="button" class="icon-btn" data-act="del-line" aria-label="この行を消す">${ICON.x}</button></div>`;
+const inputMode = k => ({ '携帯': 'tel', '電話': 'tel', 'FAX': 'tel', 'メール': 'email', 'Web': 'url' }[k] || 'text');
+
+function cardForm(c, draft) {
+  const isNew = !c;
+  const d = draft ? draft.data : c || { name: '', kana: '', company: '', dept: '', title: '', address: '', date: today(), place: '', memo: '', tags: [], extra: [], contacts: [] };
+  const lines = d.contacts.length ? d.contacts : ['携帯', '電話', 'メール'].map(k => ({ k, v: '' }));
+  // photos.*: null ／ {id, thumb}（保存済み） ／ {bytes, thumb}（新しい写真）
+  form = { type: 'card', id: c ? c.id : null, dirty: !!draft, busy: false, photos: draft ? draft.photos : { front: c ? c.front : null, back: c ? c.back : null } };
+  openModal(`<form id="cardForm" autocomplete="off">${sheetHead(isNew ? '名刺を追加' : '名刺を編集')}
+    <div class="shots"><div class="shot" id="shot-front"></div><div class="shot" id="shot-back"></div></div>
+    ${field('fName', '名前', d.name, 'placeholder="山田 太郎"')}${field('fKana', 'ふりがな', d.kana, 'placeholder="やまだ たろう"')}
+    <h3>所属先</h3>${field('fCompany', '会社・団体', d.company, 'list="companies"')}
+    <datalist id="companies">${[...new Set(CARDS.map(x => x.company).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    <div class="two">${field('fDept', '部署', d.dept)}${field('fTitle', '役職・肩書き', d.title)}</div>
+    <h3>連絡先</h3><div id="contacts">${lines.map(x => contactLine(x.k, x.v)).join('')}</div>
+    <button type="button" class="btn sub sm" data-act="add-contact">連絡先の行を足す</button>
+    ${field('fAddress', '住所', d.address)}
+    <h3>もらったとき</h3>
+    <div class="two"><label class="f"><span>もらった日</span><input type="date" id="fDate" value="${esc(d.date)}"></label>${field('fPlace', '場所・きっかけ', d.place)}</div>
+    ${field('fTags', 'タグ（「、」で区切る）', d.tags.join('、'), 'placeholder="取引先、展示会"')}
+    ${allTags().length ? `<div class="chips">${allTags().slice(0, 12).map(t => `<button type="button" data-act="put-tag" data-v="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : ''}
+    <label class="f"><span>メモ</span><textarea id="fMemo" placeholder="話したこと、次の約束など">${esc(d.memo)}</textarea></label>
+    <h3>その他の個人情報</h3><div id="extras">${d.extra.map(x => extraLine(x.k, x.v)).join('')}</div>
+    <div class="chips">${EXTRAS.map(k => `<button type="button" data-act="add-extra" data-v="${k}">${k}</button>`).join('')}<button type="button" data-act="add-extra" data-v="">自由な項目</button></div>
+    <div class="sheet-foot">${isNew ? '<span></span>' : '<button type="button" class="btn danger" data-act="delete">削除</button>'}<button class="btn" id="saveBtn">保存</button></div></form>`);
+  drawShots();
+}
+function drawShots() {
+  for (const [s, l] of [['front', '表'], ['back', '裏']]) {
+    const p = form.photos[s];
+    $('shot-' + s).innerHTML = `<button type="button" class="pick${p ? ' has' : ''}" data-act="pick" data-side="${s}" aria-label="${l}の写真を${p ? '選び直す' : '追加'}">${p ? `<img src="${p.thumb}" alt="名刺の${l}">` : l + 'の写真を追加'}</button>
+      <div class="ops">${p ? `<button type="button" data-act="rotate" data-side="${s}" aria-label="${l}の写真を回転">回転</button><button type="button" data-act="unphoto" data-side="${s}" aria-label="${l}の写真を外す">外す</button>` : ''}</div>`;
+  }
+}
+function collect() {
+  const v = id => $(id).value.trim();
+  const pairs = sel => [...document.querySelectorAll(sel)].map(l => { const [k, val] = l.querySelectorAll('select,input'); return { k: k.value.trim(), v: val.value.trim() }; }).filter(x => x.v);
+  return {
+    name: v('fName'), kana: v('fKana'), company: v('fCompany'), dept: v('fDept'), title: v('fTitle'), address: v('fAddress'),
+    date: v('fDate'), place: v('fPlace'), memo: v('fMemo'), tags: [...new Set(v('fTags').split(/[、,，]/).map(t => t.trim()).filter(Boolean))],
+    contacts: pairs('[data-line=contact]'), extra: pairs('[data-line=extra]')
+  };
+}
+
+async function saveCard() {
+  if (form.busy) return;
+  const f = form, key = DK, data = collect(), now = Date.now(), old = f.id ? cardById(f.id) : null;
+  if (!data.name && !data.company && !f.photos.front && !f.photos.back) return toast('写真か、名前・会社名のどれかを入れてください');
+  f.busy = true; $('saveBtn').disabled = true;
+  try {
+    const card = { ...data, id: f.id || uid(), createdAt: old ? old.createdAt : now, updatedAt: now }, imgs = [];
+    for (const s of ['front', 'back']) {
+      const p = f.photos[s];
+      if (p && p.bytes) { const id = uid(); imgs.push({ id, ...await seal(key, p.bytes, 'images:' + id) }); card[s] = { id, thumb: p.thumb }; }
+      else card[s] = p ? { id: p.id, thumb: p.thumb } : null;
+    }
+    const clean = normalize(card), box = await sealJSON(key, clean, 'cards:' + card.id);
+    const keep = [card.front, card.back].map(p => p && p.id);
+    const gone = old ? [old.front, old.back].filter(p => p && !keep.includes(p.id)) : [];
+    // 写真と本文をひとまとめに確定させる（片方だけ残らないように）
+    await tx(['cards', 'images'], 'readwrite', (cs, is) => { imgs.forEach(i => is.put(i)); cs.put({ id: card.id, ...box }); gone.forEach(p => is.delete(p.id)); });
+    clearDraft(); tellTabs('changed');
+    if (DK !== key) return;
+    CARDS = CARDS.filter(c => c.id !== card.id).concat(clean);
+    if (form === f) { form = null; hideModal(); }
+    go('card', card.id); toast('保存しました');
+  } catch (e) { fail(e); if (form === f) { f.busy = false; $('saveBtn').disabled = false; } }
+}
+async function deleteCard() {
+  const c = cardById(form.id);
+  if (!c || !confirm(`「${nameOf(c)}」の名刺を削除しますか？ 写真も消え、元に戻せません。`)) return;
+  await tx(['cards', 'images'], 'readwrite', (cs, is) => { cs.delete(c.id); [c.front, c.back].forEach(p => p && is.delete(p.id)); });
+  CARDS = CARDS.filter(x => x.id !== c.id); tellTabs('changed');
+  closeModal(true); go('list'); toast('削除しました');
+}
+
+/* ---------- 写真 ---------- */
+function loadImg(blob) {
+  return new Promise((ok, ng) => {
+    const u = URL.createObjectURL(blob), im = new Image();
+    im.onload = () => { URL.revokeObjectURL(u); ok(im); };
+    im.onerror = () => { URL.revokeObjectURL(u); ng(new Error('この形式の写真は読み込めません')); };
+    im.src = u;
+  });
+}
+function draw(src, w, h, max, turn) {
+  const k = Math.min(1, max / Math.max(w, h)), W = Math.round(w * k), H = Math.round(h * k), cv = document.createElement('canvas');
+  cv.width = turn ? H : W; cv.height = turn ? W : H;
+  const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+  if (turn) { g.translate(H, 0); g.rotate(Math.PI / 2); }
+  g.drawImage(src, 0, 0, W, H);
+  return cv;
+}
+// 描き直すので、元の写真に入っている位置情報などは残らない
+async function shrink(blob, turn) {
+  const im = await loadImg(blob), cv = draw(im, im.naturalWidth, im.naturalHeight, 1800, turn);
+  const out = await new Promise(r => cv.toBlob(r, 'image/jpeg', .86));
+  if (!out) throw new Error('写真を変換できませんでした');
+  return { bytes: new Uint8Array(await out.arrayBuffer()), thumb: draw(cv, cv.width, cv.height, 360).toDataURL('image/jpeg', .75) };
+}
+async function setPhoto(side, getBlob, turn) {
+  const f = form; if (!f || f.type !== 'card' || f.busy) return;
+  f.busy = true; $('saveBtn').disabled = true;
+  try { const p = await shrink(await getBlob(), turn); if (form === f) { f.photos[side] = p; f.dirty = true; drawShots(); } }
+  catch (e) { fail(e); }
+  finally { f.busy = false; if (form === f) $('saveBtn').disabled = false; }
+}
+
+/* ---------- 書きかけの控え（ロックやアプリの終了で入力を失わないように） ---------- */
+let draftQ = Promise.resolve();
+function saveDraft() {
+  if (!DK || !form || form.type !== 'card' || !form.dirty) return;
+  const key = DK, pack = p => p && { id: p.id, thumb: p.thumb, b64: p.bytes && b64e(p.bytes) };
+  const d = { id: form.id, data: collect(), photos: { front: pack(form.photos.front), back: pack(form.photos.back) } };
+  draftQ = draftQ.then(async () => { const box = await sealJSON(key, d, 'draft'); await tx('meta', 'readwrite', s => s.put(box, 'draft')); }).catch(console.error);
+}
+function clearDraft() { draftQ = draftQ.then(() => tx('meta', 'readwrite', s => s.delete('draft'))).catch(console.error); }
+async function restoreDraft() {
+  const key = DK; await draftQ;
+  const box = await tx('meta', 'readonly', s => s.get('draft')); if (!box) return;
+  const d = await unsealJSON(key, box, 'draft'); if (DK !== key || form) return;
+  const c = d.id && cardById(d.id) || null;
+  const unpack = p => !p ? null : p.b64 ? { bytes: b64d(p.b64), thumb: p.thumb } : c ? { id: p.id, thumb: p.thumb } : null;
+  cardForm(c, { data: d.data, photos: { front: unpack(d.photos.front), back: unpack(d.photos.back) } });
+  toast('書きかけの名刺を元に戻しました');
+}
+
+/* ---------- パスワードの変更 ---------- */
+function passForm() {
+  form = { type: 'pass' };
+  openModal(`<form id="passForm" method="post">${sheetHead('ユーザーID・パスワードを変更')}
+    <label class="f"><span>いまのパスワード</span><input type="password" id="op" autocomplete="current-password" required></label>
+    <label class="f"><span>ユーザーID</span><input type="text" id="nu" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required value="${esc(userId)}"></label>
+    <label class="f"><span>新しいパスワード（${MIN_PASS}文字以上）</span><input type="password" id="np" name="password" autocomplete="new-password" minlength="${MIN_PASS}" required></label>
+    <label class="f"><span>新しいパスワード（もう一度）</span><input type="password" id="np2" autocomplete="new-password" required></label>
+    <p class="fine">以前に書き出したバックアップは、書き出した時点のユーザーIDとパスワードで開きます。</p>
+    <div class="err" id="perr" role="alert"></div><div class="sheet-foot"><span></span><button class="btn" id="pbtn">変更する</button></div></form>`);
+}
+async function changePass() {
+  const op = $('op').value, nu = $('nu').value.trim(), np = $('np').value, err = $('perr'), btn = $('pbtn'), f = form;
+  if (!nu) { err.textContent = 'ユーザーIDを入れてください'; return; }
+  if (np.length < MIN_PASS) { err.textContent = `新しいパスワードは${MIN_PASS}文字以上にしてください`; return; }
+  if (np !== $('np2').value) { err.textContent = '新しいパスワードが一致しません'; return; }
+  btn.disabled = f.busy = true; err.textContent = '確認しています…';
+  let raw; const v = await getVault();
+  try { raw = new Uint8Array(await openVault(v, v.user, op)); }
+  catch { btn.disabled = f.busy = false; err.textContent = 'いまのパスワードがちがいます'; return; }
+  const nv = await wrapVault(raw, nu, np); raw.fill(0);
+  await tx('meta', 'readwrite', s => s.put(nv, 'vault'));
+  if (!DK) return;
+  userId = nu; closeModal(true); render(); toast('変更しました');
+}
+
+/* =========================================================
+   バックアップ：1行目=包んだ鍵、以降=1行1件の暗号文、最終行=件数
+   （写真が多くても巨大な文字列を作らずに済むよう、行ごとに分ける）
+   ========================================================= */
+async function doExport() {
+  toast('書き出しています…');
+  const v = await getVault(), parts = [], n = { cards: 0, images: 0 };
+  const line = o => parts.push(new Blob([JSON.stringify(o) + '\n']));
+  line({ app: APP, v: 1, user: v.user, iter: v.iter, salt: b64e(v.salt), iv: b64e(v.iv), ct: b64e(v.ct) });
+  for (const s of ['cards', 'images']) for (const id of await tx(s, 'readonly', o => o.getAllKeys())) {
+    const r = await tx(s, 'readonly', o => o.get(id));
+    if (r) { line({ s, id, iv: b64e(r.iv), ct: b64e(r.ct) }); n[s]++; }
+  }
+  line({ end: true, ...n });
+  download(`${APP}-${today().replace(/-/g, '')}.meishi`, parts, 'application/octet-stream');
+  toast(`名刺${n.cards}枚のバックアップを書き出しました`);
+}
+async function* readLines(file) {
+  const rd = file.stream().getReader(), dec = new TextDecoder(); let buf = [];
+  for (;;) {
+    const { value, done } = await rd.read(); if (done) break;
+    const seg = dec.decode(value, { stream: true }).split('\n');
+    buf.push(seg[0]);
+    for (let i = 1; i < seg.length; i++) { yield buf.join(''); buf = [seg[i]]; }
+  }
+  if (buf.join('').trim()) yield buf.join('');
+}
+async function importForm(file) {
+  let h; try { for await (const l of readLines(file)) { h = JSON.parse(l); break; } } catch { h = null; }
+  if (!h || h.app !== APP || !h.ct) return toast('名刺箱のバックアップではないようです');
+  form = { type: 'import', file, head: { iter: h.iter, salt: b64d(h.salt), iv: b64d(h.iv), ct: b64d(h.ct) } };
+  openModal(`<form id="importForm" method="post">${sheetHead('バックアップを読み込む')}
+    <p class="fine">このバックアップを書き出したときのユーザーIDとパスワードを入れてください。</p>
+    <label class="f"><span>ユーザーID</span><input type="text" id="iu" autocomplete="off" autocapitalize="off" required value="${esc(str(h.user))}"></label>
+    <label class="f"><span>パスワード</span><input type="password" id="ip" autocomplete="off" required></label>
+    <div class="err" id="ierr" role="alert"></div><div class="sheet-foot"><span></span><button class="btn" id="ibtn">読み込む</button></div></form>`);
+}
+async function doImport() {
+  const f = form, key = DK, err = $('ierr'), btn = $('ibtn');
+  btn.disabled = f.busy = true; err.textContent = '確認しています…';
+  let src;
+  try { src = await importDataKey(await openVault(f.head, $('iu').value.trim(), $('ip').value)); }
+  catch { btn.disabled = f.busy = false; err.textContent = 'ユーザーIDかパスワードがちがいます'; return; }
+  err.textContent = '読み込んでいます…';
+  const cards = new Map(), want = new Map(), got = []; let first = true, ended = false, nc = 0, ni = 0;
+  try {
+    for await (const l of readLines(f.file)) {
+      lastActive = Date.now();                       // 読み込み中に自動ロックしない
+      if (first) { first = false; continue; }
+      const r = JSON.parse(l);
+      if (r.end) { ended = r.cards === nc && r.images === ni; break; }
+      const box = { iv: b64d(r.iv), ct: b64d(r.ct) }, aad = r.s + ':' + r.id;
+      if (r.s === 'cards') {
+        nc++;
+        const c = normalize({ ...await unsealJSON(src, box, aad), id: r.id }), cur = cardById(c.id);
+        if (cur && cur.updatedAt >= c.updatedAt) continue;
+        cards.set(c.id, c); [c.front, c.back].forEach(p => p && want.set(p.id, true));
+      } else if (r.s === 'images') {
+        ni++;
+        if (!want.has(r.id)) continue;
+        const b = await seal(key, await unseal(src, box, aad), aad);
+        await tx('images', 'readwrite', s => s.put({ id: r.id, ...b })); got.push(r.id);
+      }
+    }
+    if (!ended) throw new Error('ファイルが途中で切れています');
+    // 写真がそろってから本文を確定させる
+    const rows = [], gone = [];
+    for (const c of cards.values()) {
+      const cur = cardById(c.id);
+      if (cur) [cur.front, cur.back].forEach(p => p && !want.has(p.id) && gone.push(p.id));
+      rows.push({ id: c.id, ...await sealJSON(key, c, 'cards:' + c.id) });
+    }
+    await tx(['cards', 'images'], 'readwrite', (cs, is) => { rows.forEach(r => cs.put(r)); gone.forEach(id => is.delete(id)); });
+  } catch (e) {
+    // 途中で失敗したら、足した写真のうち既存の名刺が使っていないものを片づける
+    const used = new Set(CARDS.flatMap(c => [c.front, c.back]).filter(Boolean).map(p => p.id));
+    await tx('images', 'readwrite', s => got.forEach(id => used.has(id) || s.delete(id))).catch(console.error);
+    btn.disabled = f.busy = false; err.textContent = '読み込めませんでした: ' + e.message + '（名刺は変わっていません）';
+    return;
+  }
+  tellTabs('changed');
+  if (DK !== key) return;
+  CARDS = CARDS.filter(c => !cards.has(c.id)).concat([...cards.values()]);
+  closeModal(true); go('list'); toast(`${cards.size}枚の名刺を読み込みました`);
+}
+
+/* =========================================================
+   操作
+   ========================================================= */
+let pickSide = 'front';
+const ACT = {
+  lock: lockNow, settings: () => go('settings'), list: () => go('list'), new: () => cardForm(null),
+  open: t => go('card', t.dataset.id), edit: () => cardForm(cardById(UI.id)), close: () => closeModal(),
+  tag: t => { UI.tag = UI.tag === t.dataset.v ? '' : t.dataset.v; render(); },
+  view: t => { $('viewer').innerHTML = `<img src="${$('ph-' + t.dataset.side).src}" alt="名刺の写真">`; $('viewer').classList.remove('hidden'); },
+  vcard: () => { const c = cardById(UI.id); download(nameOf(c).replace(/[\\/:*?"<>|\s]/g, '_') + '.vcf', [vcard(c)], 'text/vcard'); },
+  pick: t => { if (form.busy) return; pickSide = t.dataset.side; picking = true; $('photoFile').value = ''; $('photoFile').click(); },
+  rotate: t => { const p = form.photos[t.dataset.side], key = DK; return setPhoto(t.dataset.side, async () => new Blob([p.bytes || await loadImage(key, p.id)], { type: 'image/jpeg' }), true); },
+  unphoto: t => { if (form.busy) return; form.photos[t.dataset.side] = null; form.dirty = true; drawShots(); },
+  'add-contact': () => { $('contacts').insertAdjacentHTML('beforeend', contactLine('電話', '')); $('contacts').lastElementChild.querySelector('input').focus(); },
+  'add-extra': t => { $('extras').insertAdjacentHTML('beforeend', extraLine(t.dataset.v, '')); $('extras').lastElementChild.querySelectorAll('input')[t.dataset.v ? 1 : 0].focus(); },
+  'del-line': t => { t.closest('.line').remove(); form.dirty = true; },
+  'put-tag': t => { const a = collect().tags, v = t.dataset.v; $('fTags').value = (a.includes(v) ? a.filter(x => x !== v) : a.concat(v)).join('、'); form.dirty = true; },
+  delete: deleteCard, pass: passForm, export: doExport,
+  import: () => { picking = true; $('importFile').value = ''; $('importFile').click(); },
+  wipe: async () => {
+    if (!confirm(`${CARDS.length}枚の名刺と写真をすべて消去しますか？`) || !confirm('本当に消去しますか？ この操作は取り消せません。')) return;
+    await tx(['cards', 'images'], 'readwrite', (a, b) => { a.clear(); b.clear(); });
+    CARDS = []; broken = 0; tellTabs('changed'); go('list'); toast('すべて消去しました');
+  }
+};
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-act]'); if (!t) return;
+  if (t.dataset.act === 'forgot') return forgot().catch(fail);
+  if (!DK) return;
+  try { const r = ACT[t.dataset.act](t); if (r && r.catch) r.catch(fail); } catch (x) { fail(x); }
+});
+const SUBMIT = { setupForm: doSetup, unlockForm: doUnlock, cardForm: saveCard, passForm: changePass, importForm: doImport };
+document.addEventListener('submit', e => {
+  e.preventDefault();
+  SUBMIT[e.target.id]().catch(x => { fail(x); if (form) form.busy = false; document.querySelectorAll('#lbtn,#pbtn,#ibtn').forEach(b => { b.disabled = false; }); });
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'q') { UI.q = e.target.value; renderList(); }
+  if (e.target.closest('#cardForm') && form) form.dirty = true;
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'sort') { UI.sort = t.value; renderList(); }
+  else if (t.id === 'autoLock') { localStorage.setItem(LS_LOCK, t.value); toast('変更しました'); }
+  else if (t.id === 'photoFile') { picking = false; const f = t.files[0]; if (f && DK) setPhoto(pickSide, () => f, false); }
+  else if (t.id === 'importFile') { picking = false; if (t.files[0] && DK) importForm(t.files[0]).catch(fail); }
+  else if (t.matches('[data-line=contact] select')) t.nextElementSibling.inputMode = inputMode(t.value);
+});
+for (const id of ['photoFile', 'importFile']) $(id).addEventListener('cancel', () => { picking = false; });
+$('viewer').addEventListener('click', closeViewer);
+$('modal').addEventListener('pointerdown', e => { if (e.target === $('modal') && form && form.type !== 'card') closeModal(); });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !e.isComposing) { if (!$('viewer').classList.contains('hidden')) closeViewer(); else if (form) closeModal(); }
+  // 入力の途中で Enter を押しても保存しない（変換確定の取りこぼし対策）
+  if (e.key === 'Enter' && e.target.matches('#cardForm input')) e.preventDefault();
+});
+
+/* ---------- 起動 ---------- */
+(async () => {
+  try {
+    if (!window.isSecureContext || !crypto.subtle) throw new Error('https のページで開いてください');
+    db = await openDB(); await relock();
+  } catch (e) {
+    $('lock').classList.remove('hidden');
+    $('lock').innerHTML = `<div class="lock-box"><h1>名刺箱</h1><p>このブラウザでは開けません（${esc(e && e.message || e)}）。プライベートブラウズを使っている場合は、通常のウインドウで開いてください。</p></div>`;
+  }
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
+})();
+</script>
+</body>
+</html>
